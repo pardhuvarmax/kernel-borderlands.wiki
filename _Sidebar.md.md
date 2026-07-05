@@ -25,3 +25,4 @@
 - [Team](Team)
 - [Contributing](Contributing)
 - [FAQ](FAQ)
+- [How To Publish](How-To-Publish)
