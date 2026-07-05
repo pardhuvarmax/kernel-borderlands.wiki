@@ -9,8 +9,6 @@ SSH-accessible terminal dashboard for KB operators — designed for headless ser
 - Live process table with zone colors (green/yellow/red — Safe/Suspicious/Borderlands)
 - Real-time alert feed
 - Agent swarm status view
-- Lua REPL console (`F7`)
-- Script manager (`F8`)
 - Keyboard-driven containment actions
 - Served over SSH via **Wish** (the Charm SSH server) on port **2222**
 
@@ -22,7 +20,6 @@ kb-tui/
 ├── internal/
 │   ├── ui/         Bubble Tea models and views
 │   ├── client/      gRPC client for the Control Plane
-│   ├── repl/        Lua REPL integration
 │   └── styles/      Lipgloss style definitions
 └── tests/
 ```
