@@ -49,14 +49,14 @@ prctl(), setns(), SIGKILL
 <pre><code>Python 3.11+, asyncio
 gRPC + protobuf, Pydantic, FastAPI
 Ray RLlib 2.x, stable-baselines3, Gymnasium, PyTorch 2.x
-Apache Kafka (event bus), ZeroMQ (agent-to-agent)
+ZeroMQ (agent-to-agent, brokerless mesh), gRPC-over-UDS (Control Plane ↔ AADS)
 Hugging Face Transformers 4.x, PEFT (LoRA/QLoRA), bitsandbytes, TRL, Accelerate
 </code></pre>
-<p><strong>Event Bus &amp; Infra</strong></p>
-<pre><code>Apache Kafka 3.x (KRaft mode or with ZooKeeper)
+<p><strong>Messaging &amp; Infra</strong> <em>(no external broker — ZeroMQ mesh + gRPC-over-UDS by design; see [[Architecture]])</em></p>
+<pre><code>ZeroMQ (brokerless agent mesh)
 Redis (shared state / pheromone trails)
 SQLite 3.x
-Docker + Docker Compose (local dev)
+Docker + Docker Compose (local dev, non-messaging services only)
 </code></pre>
 <p><strong>Dashboard (React + TS)</strong></p>
 <pre><code>Node.js 20+, React 18+, TypeScript 5+, Vite
