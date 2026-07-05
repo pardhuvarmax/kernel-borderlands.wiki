@@ -24,6 +24,7 @@ Understand the locked event contract | [[Event Contract]]
 Read about a specific subsystem | See table below
 See who owns what | [[Team]]
 Contribute | [[Contributing]]
+Project Page | [Kernel Borderlands Website](https://pardhusreerushivarma20060119.github.io/kernel-borderlands/)
 
 
 <hr>
