@@ -51,4 +51,4 @@ go run cmd/main.go
 go test ./...
 ```
 
-See also: [[Architecture]] (Layer 4 — Operator Interface), [[kb-control-plane]] (gRPC backend), [[kb-dashboard]] (the browser-based alternative surface), [[kb-checker]] (validates Lua scripts run through the REPL/script manager).
+See also: [[Architecture]] (Layer 4 — Operator Interface), [[kb-control-plane]] (gRPC backend), [[kb-dashboard]] (the browser-based alternative surface).
