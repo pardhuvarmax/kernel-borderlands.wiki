@@ -19,16 +19,10 @@ The primary human-in-the-loop operator interface for live defense operations.
 - D3 force-graph swarm topology visualization
 - Soft-kill / hard-kill operator actions
 
-## Template Baseline
-
-Scaffolded from the standard Vite React+TS template (`@vitejs/plugin-react` or `@vitejs/plugin-react-swc`). The React Compiler is intentionally **not** enabled by default due to its dev/build performance impact — see the template docs if you want to add it.
-
-For production hardening, the recommended ESLint upgrade path is `tseslint.configs.recommendedTypeChecked` (or `strictTypeChecked` for stricter rules), plus `eslint-plugin-react-x` and `eslint-plugin-react-dom` for React-specific lint rules.
-
 ## Run
 
 ```bash
-cd kb-dashboard
+cd kb-op/kb-dashboard
 npm install
 npm run dev
 ```

@@ -32,7 +32,7 @@ kb-control-plane | go test ./... | Wire protocol changes need a corresponding wi
 kb-aads | pytest tests/ | Activate the venv first
 kb-dashboard | (project's lint/test scripts) |  
 kb-tui | go test ./... |  
-kb-checker | cargo test | New Lua-facing capabilities should ship with a matching event_sets/ scenario
+kb-checker | cargo test | New integrity checks should ship with a matching threat model scenario
 
 
 <h2>Wire/Contract Changes</h2>
@@ -83,7 +83,7 @@ Use the repository's issue templates:
 | `kb-aads` | `pytest tests/` | Activate the venv first |
 | `kb-dashboard` | (project's lint/test scripts) | |
 | `kb-tui` | `go test ./...` | |
-| `kb-checker` | `cargo test` | New Lua-facing capabilities should ship with a matching `event_sets/` scenario |
+| `kb-checker` | `cargo test` | New integrity checks should ship with a matching threat model scenario |
 
 ## Wire/Contract Changes
 

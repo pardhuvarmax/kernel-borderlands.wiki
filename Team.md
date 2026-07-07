@@ -23,6 +23,7 @@ Each major subsystem has a **Primary Maintainer**, responsible for architecture,
 | **kb-checker** | Pardhu Varma | Systems & Security (Rust) | Tejaswini — Defensive Security |
 | **kb-dashboard** | Rupa | Design & Frontend | Tejaswini — Frontend & Backend |
 | **kb-tui** | Tejaswini | Golang & TUI Design | Rupa — TUI Design & CLI Tooling |
+| **kb-mcp** | Tejaswini | Golang & API Pipelines | Pardhu Varma — Systems Integration |
 | **scripts** | Karthik | Testing & Offensive Security | Pardhu Varma, Tejaswini, Rupa |
  
 ## Engineering Domains

@@ -19,6 +19,7 @@
 - [kb-aads](kb-aads)
 - [kb-dashboard](kb-dashboard)
 - [kb-tui](kb-tui)
+- [kb-mcp](kb-mcp)
 - [kb-checker](kb-checker)
 
 **Project**

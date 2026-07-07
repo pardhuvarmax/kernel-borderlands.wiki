@@ -43,8 +43,22 @@ Control Plane (kbd)            ──►  kb-control-plane
 Autonomous Agent Defense Swarm ──►  kb-aads   (optional, advisory)
       │
       ▼
-Operator Interfaces            ──►  kb-dashboard / kbctl / kb-tui
+Operator Interfaces            ──►  kb-dashboard / kbctl / kb-tui / kb-mcp
 </code></pre>
+
+<hr>
+<h2>Subsystems Reference</h2>
+
+| Subsystem | Folder | Language | Description |
+|---|---|---|---|
+| [[kb-core]] | `kb-core/` | C (eBPF) | Kernel instrumentation and Ring 0 telemetry collector. |
+| [[kb-control-plane]] | `kb-control-plane/` | Go | Userspace control daemon managing states, logs, and policies. |
+| [[kb-aads]] | `kb-aads/` | Python | Autonomous agent swarm running local model-voting loops. |
+| [[kb-dashboard]] | `kb-op/kb-dashboard/` | React / TS | Browser-based dashboard showing live process swarm D3 graph. |
+| [[kb-tui]] | `kb-op/kb-tui/` | Go | SSH-accessible terminal user interface console on port 2222. |
+| [[kb-mcp]] | `kb-op/kb-mcp/` | Go / Rust | Standard Model Context Protocol host for AI tool integration. |
+| [[kb-checker]] | `kb-checker/` | Rust | System safety and component integrity checker. |
+
 <hr>
 <h2>Project Status</h2>
 <p>KB is <strong>under active development</strong>. Every subsystem below is functional to varying degrees; none should be assumed production-hardened. Check each subsystem's wiki page and README for current status markers (<code>in dev</code> / <code>live</code>).</p>

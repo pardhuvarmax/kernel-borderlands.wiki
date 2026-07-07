@@ -15,12 +15,12 @@ SSH-accessible terminal dashboard for KB operators — designed for headless ser
 ## Structure
 
 ```
-kb-tui/
-├── cmd/           Entry point — --ssh (production) or --local (dev terminal)
+kb-op/kb-tui/
+├── cmd/           Entry point — Wish SSH server
 ├── internal/
-│   ├── ui/         Bubble Tea models and views
-│   ├── client/      gRPC client for the Control Plane
-│   └── styles/      Lipgloss style definitions
+│   ├── ui/        Bubble Tea models and views
+│   ├── client/    gRPC client for the Control Plane
+│   └── styles/    Lipgloss style definitions
 └── tests/
 ```
 
@@ -33,16 +33,11 @@ ssh operator@kb-server -p 2222
 ## Run Locally
 
 ```bash
-cd kb-tui
+cd kb-op/kb-tui
 go run cmd/main.go
 ```
 
-## Modes
-
-- `--ssh` — serve the TUI over SSH (Wish, port 2222) — production mode
-- `--local` — run directly in the current terminal — dev mode
-
-## Tests
+## Run tests
 
 ```bash
 go test ./...
