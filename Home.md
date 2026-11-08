@@ -2,13 +2,7 @@
 
 **Behavioral defense at Ring Zero.** Kernel Borderlands is a kernel-level runtime defense framework for Linux. An eBPF sensor scores what processes *do over time*, BPF-LSM hooks enforce graded containment behind authorisation gates, an optional Ray agent swarm advises, and every decision lands in a tamper-evident audit chain.
 
-![Linux](https://img.shields.io/badge/Linux-5.8+-black?logo=linux)
-![eBPF](https://img.shields.io/badge/eBPF-CO--RE-blue)
-![Go](https://img.shields.io/badge/Go-control_plane-00ADD8?logo=go)
-![Rust](https://img.shields.io/badge/Rust-checker_and_TUI-orange?logo=rust)
-![Python](https://img.shields.io/badge/Python-AADS-3776AB?logo=python)
-![License](https://img.shields.io/badge/License-GPL--3.0-blue)
-![Status](https://img.shields.io/badge/Status-active_development-success)
+**Linux 5.8+ · eBPF CO-RE · C · Go · Rust · Python · TypeScript · GPL-3.0 · active development**
 
 > **Status (wiki synced to repository commit `a99fcb6`, 2026-11-08).** Open-source research prototype, release **1.1.0** packaged, further changes unreleased. It is a working defence for lab and test servers and an instrument for studying post-exploitation behaviour. It is **not** production-hardened: run it only on hosts you are prepared to restrict. See [Release History](Release-History) and [Evaluation Results](Evaluation-Results) for what is and is not proven.
 
