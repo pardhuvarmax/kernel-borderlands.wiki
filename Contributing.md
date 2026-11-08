@@ -1,6 +1,6 @@
 # Contributing
 
-Practical mechanics for contributing to Kernel Borderlands. Canonical: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/development/git-authorship.md`.
+Practical mechanics for contributing to Kernel Borderlands. Canonical: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`.
 
 ## Before you start
 
@@ -48,15 +48,6 @@ If you change a packed struct, a `msg_type`, or any `KBEvent`/schema field:
 5. Update [Wire Protocol](Wire-Protocol) / `docs/development/core-control/wire-protocol.md` and `kbd-contracts.md`.
 6. Feature-schema changes bump `SCHEMA_VERSION` ([Feature Schema](Feature-Schema)).
 7. Cross-post to the `kb-core` and `kb-control-plane` owners; this boundary has drifted silently before.
-
-## Commit authorship
-
-The working copy is sometimes shared, so **never change `user.name`/`user.email`**. Set the author per commit:
-
-```bash
-git commit --author="Name <id+handle@users.noreply.github.com>" -m "message"
-```
-`/etc/bash.bashrc` provides aliases that set both author and committer so GitHub does not show "X authored and Y committed", e.g. `git-commit-pardhu -m "…"`, `git-commit-rupa -m "…"`. Do not push unless asked. See `docs/development/git-authorship.md`.
 
 ## Changelog
 

@@ -48,7 +48,6 @@ Actions are pinned to Node-24 releases (checkout v7, setup-go/node/python v7, pa
 
 - Never block on `sudo`: use `sudo -n` or timeout wrappers.
 - Keep generated artefacts and large raw captures out of git (`.gitignore`).
-- Commit authorship in the shared working copy uses `--author` ([Contributing](Contributing#commit-authorship)).
 
 ## Related
 
