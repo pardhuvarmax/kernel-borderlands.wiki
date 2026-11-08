@@ -1,39 +1,75 @@
-<html><head></head><body><h1>Event Contract — kb-core ↔ kb-control-plane</h1>
-<p>This is the <strong>locked</strong> set of <code>event_type</code> values and metadata key conventions produced by the unified eBPF sensor (<code>kbd_sensor.bpf.c</code>) and consumed downstream. Treat changes to this contract as breaking — coordinate across <code>kb-core</code> and <code>kb-control-plane</code> before modifying.</p>
-<h2><code>event_type</code> values (locked)</h2>
-<pre><code>process_exec, process_exit, syscall, privilege_change,
-file_access, network_connect, network_bind,
-memory_mmap, memory_mprotect
-</code></pre>
-<p>Internally these map to the unified event constants:</p>
+# Event Contract
 
-Constant | Value | event_type
--- | -- | --
-KB_EVT_PROCESS_EXEC | 0 | process_exec
-KB_EVT_PROCESS_EXIT | 1 | process_exit
-KB_EVT_SYSCALL | 2 | syscall
-KB_EVT_PRIVILEGE_CHANGE | 3 | privilege_change
-KB_EVT_FILE_ACCESS | 4 | file_access
-KB_EVT_NETWORK_CONNECT | 5 | network_connect
-KB_EVT_NETWORK_BIND | 6 | network_bind
-KB_EVT_MEMORY_MMAP | 7 | memory_mmap
-KB_EVT_MEMORY_MPROTECT | 8 | memory_mprotect
+> **This page replaces an earlier wiki version that described a contract that was never implemented.** The old text listed nine locked `event_type` strings (`process_exec`, `network_connect`, …) with per-type metadata. None of those appear on any wire. The repository corrected its own doc (`docs/architecture/kbd-contracts.md`) after grepping every call site; this page follows that corrected version.
 
+"The event contract" is really **three separate contracts**:
 
-<h2>Notes on the current implementation</h2>
-<ul>
-<li>The unified sensor (<code>kbd_sensor.bpf.c</code>) suppresses <code>syscall</code>-type events from the per-event path entirely (<code>KB_EVT_SYSCALL</code> is skipped in <code>handle_event()</code>); syscall behavior is instead scored via the separate periodic entropy scan described in [[Zone Model And Scoring]].</li>
-<li><code>kb-control-plane</code>'s <code>OnProcessState</code> populates a subset of these keys today (<code>zone</code>, <code>composite</code>, <code>dim_syscall</code>, <code>dim_privilege</code>) when fanning out <code>KBEvent</code>s to dashboard/AADS subscribers — full metadata population per event_type is an open item.</li>
-<li><strong>Open question flagged in the docs:</strong> does the scoring engine route by <code>event_type</code> to apply weights itself, or does <code>kb-core</code> need to send a pre-computed <code>score_delta</code>? As of the current build, <code>kb-core</code>'s native <code>kb_scoring.c</code> computes the composite/EMA/zone and sends the <em>result</em> over the wire (see [[Wire Protocol]]) — <code>kb-control-plane</code> does not recompute scores, it consumes them.</li>
-</ul>
-<h2>Sensitive Path List (<code>file_access</code>)</h2>
-<p>The current sensitivity check (both the standalone <code>kb_file.bpf.c</code> collector and the unified sensor) flags:</p>
-<ul>
-<li><code>/etc/shadow</code></li>
-<li><code>/etc/passwd</code></li>
-<li><code>/etc/sudoers</code></li>
-<li><code>/root/</code></li>
-<li><code>/.ssh/</code> <em>(standalone collector only — not yet ported to the unified sensor's <code>is_sensitive_path()</code>)</em></li>
-</ul>
-<p>See <code>docs/architecture/hookpoints.md</code> (→ [[Kernel Hook Points]]) for a larger list of proposed sensitive-file and credential-surveillance hooks not yet implemented.</p>
-<p>See also: [[Wire Protocol]], [[Kernel Hook Points]], [[kb-core]].</p></body></html>
+| # | Contract | Where it lives | Carries |
+|---|---|---|---|
+| 1 | Sensor → `kbd` binary frames | `kbd.sock`, packed structs | [Wire Protocol](Wire-Protocol) |
+| 2 | `kbd` → clients `KBEvent` | `kba.sock` gRPC (`StreamEvents`) | what this page documents |
+| 3 | `kbd` → clients `Alert` | `kba.sock` gRPC (`StreamAlerts`), HTTP/SSE | alerts, separate from events |
+
+## 1. Inside the sensor: `kb_unified_event.event_type`
+
+A **kb-core-internal** enum used for the sensor's own ring-buffer dispatch and console output. It never crosses the wire to Go as a named field.
+
+| Value | Constant |
+|---|---|
+| 0 | `KB_EVT_PROCESS_EXEC` |
+| 1 | `KB_EVT_PROCESS_EXIT` |
+| 2 | `KB_EVT_SYSCALL` (sampled; suppressed from the per-event path, scored via the periodic entropy scan) |
+| 3 | `KB_EVT_PRIVILEGE_CHANGE` |
+| 4 | `KB_EVT_FILE_ACCESS` |
+| 5 | `KB_EVT_NETWORK_CONNECT` |
+| 6 | `KB_EVT_NETWORK_BIND` |
+| 7 | `KB_EVT_MEMORY_MMAP` |
+| 8 | `KB_EVT_MEMORY_MPROTECT` |
+| 9 | `KB_EVT_TLS_PLAINTEXT` |
+| 10 | `KB_EVT_DROPPED_TELEMETRY` (loss marker) |
+| 11 | `KB_EVT_PTRACE` (keep in sync with `include/kb_scoring.h`) |
+
+These values are a locked contract inside `kb-core`: do not renumber.
+
+## 2. To clients: `KBEvent`
+
+Defined in `kb-control-plane/proto/kb.proto`. The `event_type` string has **exactly two live values**, emitted by two `fanOutEvent` call sites in `controlplane.go`:
+
+| `event_type` | Emitted by | `metadata` keys |
+|---|---|---|
+| `process_state` | `OnProcessState`, on every incoming `process_state` frame | `zone`, `composite`, `dim_syscall`, `dim_privilege`, `uid`, plus the learned-policy feature export (`feature_schema` and the [Feature Schema](Feature-Schema) keys) |
+| `zone_transition` | `OnZoneTransition`, on every zone change | `from_zone`, `to_zone` |
+
+Top-level `KBEvent` fields: `pid`, `ppid` (state only), `comm`, `event_type`, `score_delta`, `timestamp`, `metadata`.
+
+**Nothing branches on `event_type` to compute or reweight a score.** The sensor sends a pre-computed score and `kbd` forwards it as `score_delta`. Scoring and zone classification are entirely the sensor's job ([Zone Model and Scoring](Zone-Model-And-Scoring)). Nothing routes on `syscall_nr`, `filename`, `dst_ip` or similar: those fields are not on this wire.
+
+Subscribers filter with `EventFilter { event_types }`.
+
+## 3. Alerts
+
+`Alert` is a separate message on a separate stream:
+
+| Field | Meaning |
+|---|---|
+| `alert_id`, `alert_type`, `pid`, `comm`, `confidence`, `severity`, `timestamp`, `evidence[]` | core fields |
+| `protected_workload`, `owner_team`, `justification`, `policy_id` | CWP context when the target is a registered workload |
+
+Alert types observed in `kbd`:
+
+| `alert_type` | Raised when |
+|---|---|
+| `BORDERLANDS_ENTRY` | a process enters the BORDERLANDS zone |
+| `EXFIL_BEACON_SUSPECTED` | the beacon detector flags a flow ([Exfiltration and Beacon Detection](Exfiltration-And-Beacon-Detection)) |
+
+## Known consumer status
+
+`docs/development/control-aads/kb-events-swarm-ingestion-gap.md` recorded that no `kb-aads` code originally consumed either event type. That gap has since been closed by the live pipeline (`kbd StreamEvents → IngestAgent → Patroller → …`; see [kb-aads](kb-aads)), but the doc itself has not been refreshed.
+
+## Sensitive path list
+
+Detection of credential-file reads is an *evidence flag* in the sensor, not an event type. The compiled-in floor and the operator-extendable list are in [Kernel Hook Points](Kernel-Hook-Points#sensitive-paths).
+
+## Related
+
+[Wire Protocol](Wire-Protocol) · [API Reference](API-Reference) · [Feature Schema](Feature-Schema)

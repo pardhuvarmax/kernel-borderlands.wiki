@@ -1,61 +1,67 @@
-<html><head></head><body><h1>kb-control-plane — <code>kbd</code> Daemon</h1>
-<p><strong>Language:</strong> Go · <strong>Primary Maintainer:</strong> Tejaswini — Defensive Security, Control &amp; Communication Pipelines · <strong>Collaborator:</strong> Pardhu Varma — Security &amp; gRPC Support</p>
-<p>The privileged userland daemon mediating between the eBPF observation layer and all higher-level components. Implements the two-tier storage architecture described in <code>docs/shared-docs/ADR/ADR-1.md</code>.</p>
-<h2>Structure</h2>
-<pre><code>kb-control-plane/
-├── cmd/kbd/                 Daemon entry point (Cobra CLI)
+# kb-control-plane: the `kbd` daemon
+
+**Language:** Go · **Lead:** Tejaswini · **Collaborator:** Pardhu Varma (security, gRPC). The privileged userland daemon between the sensor and everything above it. README: `kb-control-plane/README.md`; full work catalog (completed work, open gaps, socket map): `docs/development/core-control/control-plane-catalog.md`.
+
+## Responsibilities
+
+| Area | Detail | Page |
+|---|---|---|
+| Sensor IPC | listens on `kbd.sock`, writes on `kbct.sock`, parses wire v3 | [Wire Protocol](Wire-Protocol) |
+| State | L1 `sync.Map` + async L2 SQLite WAL, cold-start restore, `/proc` scrape | [Storage and Audit](Storage-And-Audit) |
+| Policy | `policy.yaml`, `rules.yaml` compile and push, `allowlist.yaml`, CWP `workloads.yaml` | [Configuration Reference](Configuration-Reference) |
+| Enforcement | CGROUP throttle, level commands, acknowledged TERMINATE via pidfd, Go-side CPM/CWP guard | [Containment Model](Containment-Model) |
+| Detection | beacon/exfil detector (entropy + CUSUM), process-tree evidence, destination classification | [Exfiltration and Beacon Detection](Exfiltration-And-Beacon-Detection) |
+| APIs | 13 gRPC calls on `kba.sock`; HTTP/SSE on `127.0.0.1:8080` | [API Reference](API-Reference) |
+| Audit | SHA-256 hash chain, verify/export | [Storage and Audit](Storage-And-Audit) |
+| Modes | `KB_OBSERVE_ONLY=1` observe-only | [Operations Runbook](Operations-Runbook) |
+
+## Layout
+
+```
+kb-control-plane/
+├── cmd/kbd/                  entry point (Cobra); flags --db --policy --rules --workloads --allowlist --http-addr ...
 ├── internal/
-│   ├── controlplane/         Core orchestration + all 6 gRPC handlers
-│   ├── ipc/                   UDS listener + wire protocol parser
-│   ├── store/                 L1 (in-memory) / L2 (SQLite WAL) hybrid store
-│   ├── policy/                YAML-defined policy engine
-│   ├── enforcement/            Containment primitives
-│   └── audit/                  SHA-256 hash-chained audit log
-├── proto/                    gRPC service definitions (kb.proto)
-├── config/                   kb.yaml, policy.yaml, allowlist.yaml
+│   ├── controlplane/         orchestration, gRPC handlers, HTTP/SSE (http.go), tree.go, event fan-out
+│   ├── ipc/                  UDS listeners, wire parser, rules.go, cwp.go, sensitive_paths.go, sockets.go
+│   ├── store/                L1/L2 store (process.go, schema.go)
+│   ├── policy/               YAML policy engine
+│   ├── enforcement/          Contain(), acks.go (ack tracker), guard.go (Go-side CPM/CWP gate)
+│   ├── detection/            exfil.go: timing entropy + CUSUM
+│   ├── audit/                hash-chained logger
+│   ├── checkerclient/        client of kb-checker's kbc.sock
+│   └── logx/
+├── proto/kb.proto            service and messages
+├── config/                   policy.yaml, rules.yaml, workloads.yaml, allowlist.yaml
 └── tests/
-</code></pre>
-<h2>Two-Tier Storage (ADR-1)</h2>
-<ul>
-<li><strong>L1 (hot path):</strong> <code>sync.Map</code>, pure Go, lock-free — authoritative for live enforcement decisions. ~30–50ns access. No CGO, no disk I/O on the ingestion path.</li>
-<li><strong>L2 (cold path):</strong> embedded SQLite compiled into the binary, WAL mode (<code>journal_mode=WAL</code>, <code>synchronous=NORMAL</code>) — durable persistence, audit trail, operator queries, and cold-start recovery. Single-writer (<code>SetMaxOpenConns(1)</code>), async write-behind via a buffered channel + background flush worker.</li>
-</ul>
-<p><strong>Rule: no enforcement decision may synchronously depend on disk I/O.</strong> Reads that back enforcement (<code>VerifyStartTime</code>, <code>GetProcessState</code>, <code>ListZone</code>) are served from L1 only.</p>
-<p>On every daemon start, <code>Store.Restore()</code> sweeps L2 to rebuild L1 <em>before</em> the eBPF ingestion hook goes live — mitigating the "Volatile Memory Risk" called out in ADR-1 (a fresh L1 would otherwise miss <code>VerifyStartTime</code> for every already-tracked PID until a new <code>ProcessState</code> message arrived).</p>
-<p>Kafka/Docker-based transport was considered and explicitly <strong>rejected</strong>: virtualization layers, JVM memory overhead, and network loopback constraints were judged unacceptable for an endpoint security tool's ingestion hot path. RocksDB/LevelDB were also rejected (single-process locking, compaction stalls, no relational query support).</p>
-<h2><code>internal/ipc</code> — Transport</h2>
-<p>Unix Domain Socket listener + the [[Wire Protocol]] parser (<code>wire.go</code>, <code>listener.go</code>, <code>wire_test.go</code>). Transport-only: no behavioral analysis, policy evaluation, enforcement, or AI inference happens here.</p>
-<h2><code>internal/store</code> — Process Store</h2>
-<p>In-memory + SQLite-backed behavioral state store. Canonical runtime state shared across the Control Plane and consumed by Policy, Audit, and AADS.</p>
-<pre><code>process.go      // Process state management (upsert, verify, list, restore)
-schema.go       // Store struct + SQLite schema (process_state, zone_transitions, audit_log)
-store_test.go   // Store tests
-</code></pre>
-<h2><code>internal/policy</code> — Policy Engine</h2>
-<p>Loads <code>policy.yaml</code>, exposes <code>AutoTerminate(comm)</code> to the control plane. Per-comm <code>suspicious</code>/<code>borderlands</code> thresholds are parsed (<code>defSus</code>/<code>defBor</code> defaults: 40/75) but — as of the current build — not yet consumed anywhere on the Go side; zone classification happens natively in <code>kb-core</code>'s <code>kb_scoring.c</code> and arrives pre-computed. See [[Zone Model And Scoring]] for the full policy schema.</p>
-<h2><code>internal/enforcement</code> — Containment</h2>
-<p>Applies graduated containment based on zone classification:</p>
+```
 
-Level | Mechanism | Status
--- | -- | --
-CGROUP | cgroup v2 CPU throttle | Implemented
-SECCOMP | libseccomp network block | TODO
-NAMESPACE | mnt/net/user namespace isolation | TODO
-TERMINATE | SIGKILL | Implemented
+## How it behaves
 
+- **Per `process_state`**: update L1, queue L2, join counters/destination/tree evidence, emit a `KBEvent` carrying schema-v7 features.
+- **Per `zone_transition`**: verify `start_time_ns` (PID-reuse guard; stale transitions neither enforce nor audit; unknown PIDs fail open by design), record, emit event; on BORDERLANDS raise `BORDERLANDS_ENTRY` and apply the automatic CGROUP throttle unless allowlisted or observe-only.
+- **Containment**: gated, sent on `kbct.sock`, waits for the ack ([Containment Model](Containment-Model)).
+- **Connect-time**: pushes rules, then sensitive paths, then CWP workloads to each connecting sensor.
+- **No SSH server.** Operator SSH is a separate `sshd@kb-operator` instance; `kbd` only records sessions via `RecordSSHSession`.
 
-<p><code>SubmitAgentDecision</code> enforces a minimum-confidence gate (currently <code>0.85</code>) for <code>TERMINATE</code> actions submitted by AADS agents — the AI Dependency Constraint referenced in project docs (Sec 7.1 of the design doc): agent recommendations alone can never authorize the most destructive action.</p>
-<h2>Setup &amp; Run</h2>
-<pre><code class="language-bash">cd kb-control-plane
-go get google.golang.org/grpc      # first time only
-make proto                          # requires protoc + protoc-gen-go + protoc-gen-go-grpc
-go mod tidy
-make run                            # or: go run ./cmd/kbd
-# or with a non-default config:
-go run ./cmd/kbd --config path/to/kb.yaml
-</code></pre>
-<h2>Tests</h2>
-<pre><code class="language-bash">go test ./...
-</code></pre>
-<p>Coverage: scoring engine unit tests (EMA, weights, zones), enforcement logic, gRPC integration, and audit chain verification. <code>controlplane_test.go</code> specifically pins the PID-reuse guard behavior (<code>VerifyStartTime</code>) — stale transitions must not trigger enforcement or an audit entry, while unknown PIDs "fail open" by design (documented, not accidental).</p>
-<p>See also: [[Wire Protocol]], [[Zone Model And Scoring]], [[Architecture]].</p></body></html>
+## Build, run, test
+
+```bash
+cd kb-control-plane
+go build -o bin/kbd cmd/kbd/main.go
+./bin/kbd --db data/state.db --policy config/policy.yaml     # dev run
+go test -v -count=1 ./...                                    # in-memory SQLite, no real state
+make proto                                                    # needs protoc, protoc-gen-go, protoc-gen-go-grpc
+```
+
+Go 1.25+ (toolchain auto-download works). Tests use `:memory:` SQLite. `controlplane_test.go` pins the PID-reuse guard behaviour. Wire changes need a matching `wire_test.go` update.
+
+## Known limitations
+
+- No hot reload for socket paths or HTTP port beyond flags/env; policy and workloads do reload.
+- Health-flip recovery is an acknowledged placeholder.
+- `GetProcessState`/`ListZone` do not always distinguish "not found" from a zero value.
+- The catalog lists further open items (SSH key management / CIS integration); several early items (audit verification, agent identity checks, input throttling) have since been closed. Check the catalog's own changelog before relying on its open-gap list.
+
+## Related
+
+[Architecture](Architecture) · [Storage and Audit](Storage-And-Audit) · [Sockets and Boot Sequence](Sockets-And-Boot-Sequence)

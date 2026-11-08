@@ -1,47 +1,64 @@
 # FAQ
 
-### What is Kernel Borderlands, in one sentence?
+### What is Kernel Borderlands in one sentence?
+A Linux runtime defence that scores process *behaviour over time* with an eBPF sensor, enforces graded containment through BPF-LSM behind authorisation gates, optionally takes advice from an agent swarm, and audits everything in a tamper-evident chain. See [Home](Home), [Architecture](Architecture).
 
-A kernel-level (Ring 0) Linux runtime defense framework that classifies process behavior — not individual events — using eBPF telemetry, a weighted behavioral scoring engine, and an optional multi-agent AI layer for adaptive response. See [[Home]] and [[Architecture]].
+### Why not SELinux/AppArmor, or a signature IDS?
+Signatures are reactive; static LSM policy cannot adapt when a legitimate binary is hijacked; userland monitors can be silenced by a privileged attacker. KB watches behavioural *transitions* from Ring 0. It is complementary, not a replacement: SELinux/AppArmor still run alongside (KB adds `bpf` to the LSM list).
 
-### Why not just use SELinux/AppArmor, or a signature-based AV/IDS?
+### Is it production ready?
+No. It is a research prototype, evaluated only on a lab VM with scripted loopback scenarios, with `kb-checker` currently down. See [Evaluation Results](Evaluation-Results) and [Security Model](Security-Model).
 
-Signature tools are reactive and miss novel/obfuscated attacks. Policy-based LSMs enforce static rules that can't adapt when a legitimate binary is hijacked, or when an attacker stays entirely within permitted syscalls. Userland monitors (audit daemons, SIEM agents) can be silenced by a sufficiently privileged attacker without touching kernel state. KB's design insight is evaluating **behavioral transitions over time** across six weighted dimensions, from Ring 0, which none of the above do. See [[Architecture]].
+### Does KB need the AI layer?
+No. AADS is optional and advisory. Enforcement is deterministic in `kbd` and the sensor, and no agent recommendation is enforced on its own. See [kb-aads](kb-aads).
 
-### Does KB require the AADS (AI) layer to function?
+### Which kernel do I need?
+BTF is mandatory. The architecture docs set 5.8 as the minimum (ring buffer); the project site says 5.10+; plan for 5.15+. Older kernels need the perf-buffer build. BPF-LSM is needed for *enforcement*; without it the sensor is telemetry-only. See [Cross-Kernel Portability](Cross-Kernel-Portability).
 
-No. AADS (Layer 3) is optional and strictly advisory. Enforcement (Layer 2, the `kbd` Control Plane) runs independently and is the only layer with actual enforcement authority — no action is ever taken solely on an agent's recommendation. See [[kb-aads]] and [[Architecture]].
+### Is a process killed when its score hits 75?
+No. Zones come from the rule-driven state machine, the score is advisory. BORDERLANDS applies an automatic **CGROUP throttle**, and a **kill happens only if `auto_terminate: true`** is set for that process name (default off), and only after the sensor acknowledges. See [Zone Model and Scoring](Zone-Model-And-Scoring), [Containment Model](Containment-Model).
 
-### What kernel version do I need?
+### How is a recycled PID handled?
+Frames carry `start_time_ns`; `kbd` checks it before acting and skips and logs on mismatch. TERMINATE uses a pinned pidfd. See [Zone Model and Scoring](Zone-Model-And-Scoring#pid-reuse).
 
-5.8+ with BTF support, minimum. 5.15+ is recommended. See [[Cross Kernel Portability]] for the full compatibility matrix and why KB checks *capabilities* rather than trusting the reported kernel version alone.
+### Can KB kill `systemd`, itself, or my database?
+Not by design. CPM refuses PID 1, kernel threads, protected PIDs/executables and KB's own components; CWP protects registered workloads. Register your own critical services in `workloads.yaml`. See [CPM and CWP](CPM-And-CWP).
 
-### How does KB avoid enforcing on a reused PID?
+### Why is `kb-checker` down?
+Its fail-closed protocol can kill the sensor and firewall the host over a missing dependency, so it is held down while repaired. See [kb-checker](kb-checker).
 
-Every `ZoneTransition` message carries `start_time_ns`. Before applying containment or `SIGKILL`, the Control Plane calls `VerifyStartTime(pid, start_time_ns)` against its L1 cache — a mismatch means the PID was recycled since the transition was computed, and enforcement is skipped (and logged) rather than applied blindly. See [[Wire Protocol]] and [[Zone Model And Scoring]].
+### Where is state stored?
+`/var/lib/kbd/state.db` (SQLite WAL) behind an in-memory L1 cache; the audit log lives there too. See [Storage and Audit](Storage-And-Audit).
 
-### What happens if the wire protocol between kb-core and kb-control-plane drifts?
+### Is the audit log tamper-proof?
+Tamper-*evident*: each entry hashes the previous one and `kbctl audit verify` finds the first break. A root attacker who rewrites everything consistently needs an external anchor to be caught.
 
-It's happened before — see the history note in [[Wire Protocol]] (the `ProcessState` struct was miscounted at 130 bytes when the verified size is 128). The mitigation going forward: derive expected frame size from `sizeof()` on the C struct, never hand-count from a doc, and assert on `length` vs. expected size per `msg_type`+`version`, logging loudly on mismatch. See [[Contributing]] for the process.
+### Does KB see my encrypted traffic?
+Only through out-of-band uprobes on common TLS libraries (OpenSSL, GnuTLS, NSS, Go) inside the sensor; plaintext is not sent to `kbd`. Treat the sensor and its logs as sensitive. See [Kernel Hook Points](Kernel-Hook-Points).
 
-### Where's the durable state stored?
+### What does it cost in performance?
+Measured on one machine: +38 ns per null syscall, +0.4% on a parallel compile, about 40 MB resident. A re-run on the current build is pending. See [Evaluation Results](Evaluation-Results).
 
-A two-tier store: an in-memory L1 (`sync.Map`, ~30–50ns access, authoritative for enforcement) backed by an async L2 SQLite WAL database (durable, auditable, never on the enforcement hot path). Full rationale in `docs/shared-docs/ADR/ADR-1.md`, summarized in [[kb-control-plane]].
+### How good is detection?
+In lab runs, rules at BORDERLANDS flagged 18/178 attacks and **0/194** benign executions; at SUSPICIOUS 140/178 attacks but 90/194 benign. Scripted C2 beacons are not detected. See [Evaluation Results](Evaluation-Results).
 
-### Is the audit log tamper-evident?
+### Why are the learned (RL) policies off?
+The shipped checkpoints learned a label-derived field that does not exist at serving time. They are gated off until retrained on sensor-derived features. See [Learned Policies](Learned-Policies).
 
-Yes — SHA-256 hash-chained, append-only (`audit_log` table), each entry hashes the previous entry's hash. `VerifyChain()` walks the chain and reports the first broken link. See [[kb-control-plane]].
+### The dashboard buttons do nothing.
+The mutating routes need `KB_HTTP_API_TOKEN`; open via `kbctl dashboard open`. See [Troubleshooting](Troubleshooting).
 
-### What's the difference between "windowed" and "lifetime" syscall entropy?
+### Can I run just one part?
+Mostly yes: sensor + `kbd` give full deterministic detection and enforcement; AADS, dashboard, TUI and MCP are optional surfaces.
 
-Windowed entropy (EMA-smoothed deltas since the last scan) drives the actual composite/EMA score and zone classification — "is this process behaving unusually *right now*." Lifetime entropy (from raw cumulative counts) is advisory-only history — "was this process *ever* unusual" — and never affects enforcement. See [[Zone Model And Scoring]].
+### What changes between the wire and the schema versions?
+The wire is at **v3** (new message types are additive). The learned-policy feature schema is at **v7**. They are independent. See [Wire Protocol](Wire-Protocol), [Feature Schema](Feature-Schema).
 
-### Can I run just one subsystem without the others?
+### What licence is it?
+GPL-3.0 (`LICENSE`). Earlier wiki text saying AGPLv3 was wrong.
 
-Mostly yes, by design (four strict layers, minimal cross-layer coupling): `kb-core` + `kb-control-plane` alone gives you full deterministic detection/enforcement. AADS, the dashboard, and the TUI are independently optional observation/reasoning surfaces. See [[Architecture]].
+### Where do I report a bug versus a vulnerability?
+Bugs: GitHub issues. Vulnerabilities: privately by email, see [Security Model](Security-Model#reporting-vulnerabilities). Conduct concerns: `teamkbdevelopers@gmail.com`.
 
-### Where do I report a security concern vs. a code of conduct concern?
-
-Code of conduct: `teamkbdevelopers@gmail.com` (see `CODE_OF_CONDUCT.md`). For security-sensitive findings in the framework itself, follow the repository's standard issue process described in [[Contributing]] unless the maintainers specify a private disclosure channel.
-
-See also: [[Home]], [[Architecture]], [[Contributing]].
+### How do I cite it?
+See [Research and Roadmap](Research-And-Roadmap#paper-and-citation).

@@ -1,53 +1,44 @@
-# kb-tui — Terminal User Interface
+# kb-tui: terminal console
 
-**Language:** Rust (ratatui + tonic) · **Primary Maintainer:** Pardhu Varma — Ratatui Design & Architecture · **Collaborators:** Rupa — TUI Design & CLI Tooling, Tejaswini — Operator Auth Pipelines & SSH Management
-
-SSH-accessible terminal dashboard for KB operators — designed for headless server environments and zero-overhead incident response where a browser isn't available or desirable.
+**Language:** Rust (ratatui + tonic) · `kb-op/kb-tui/`. A keyboard-driven console served over SSH. **It is Rust, not Go/Bubble Tea**; earlier wiki text and some commands were wrong.
 
 ## Features
 
-- Live process table with zone colors (green/yellow/red — Safe/Suspicious/Borderlands), sortable and filterable
-- Real-time alert feed with severity coloring and evidence detail
-- System telemetry header (events/sec sparkline, active process count)
-- Interactive query console (typed mini-language over the `KernelBorderlands` gRPC API)
-- Keyboard-driven containment actions with a confirmation modal
-- Graceful offline/demo mode when the control plane is unreachable
-
-## Transport & Access
-
-`kb-tui` does not implement its own SSH server. SSH termination, host keys, and `authorized_keys` handling live entirely in `kbd` (see [[kb-control-plane]]):
-
-```bash
-ssh kb@kb-server
-```
-
-`kbd` validates the connection, allocates a PTY, and spawns the `kb-tui` binary attached to that session's stdin/stdout. `kb-tui` itself connects to `kbd`'s gRPC service (`KernelBorderlands`, defined in `kb-control-plane/proto/kb.proto`) over the Unix domain socket at `/run/kb/kba.sock` — the same UDS gRPC gateway used by `kb-checker` and the Ray agent swarm. Running `kb-tui` locally (`cargo run`) talks to `kbd` over that same UDS directly, no SSH hop required for local dev.
+- Live process table with zone colours (green / yellow / red), filterable and sortable
+- Real-time alert feed with severity colouring and evidence detail
+- Telemetry header (events/s sparkline, active process count)
+- Interactive query console (a small typed language over the gRPC API)
+- Keyboard-driven containment with a confirmation modal
+- Offline/demo mode with synthetic data when `/run/kb/kba.sock` is unreachable, clearly bannered
 
 ## Structure
 
 ```
 kb-op/kb-tui/
 ├── build.rs        tonic-build codegen from kb-control-plane/proto/kb.proto
-├── src/
-│   ├── main.rs      Entry point, terminal setup/teardown, event loop
-│   ├── kb.rs         Generated proto module include
-│   ├── grpc.rs       UDS gRPC client + background streaming tasks
-│   ├── app.rs        Application state and input handling
-│   ├── ui.rs          ratatui rendering (tabs, table, alerts, console, modals)
-│   └── demo.rs       Synthetic data generator for offline/demo mode
+└── src/  main.rs  kb.rs  grpc.rs  app.rs  ui.rs  dash.rs  query.rs  demo.rs
 ```
 
-## Run Locally
+## Build and run
 
 ```bash
 cd kb-op/kb-tui
-cargo run
+cargo build --release          # target/release/kb-tui
+cargo run                      # local, talks to kba.sock directly
 ```
 
-## Run tests
+## Remote access: how SSH really works
+
+`kbd` runs no SSH code. A dedicated `sshd@kb-operator.service` on port **2222** (config `/etc/kb/sshd_kb-operator.conf`) authenticates operators with real OpenSSH keys, allocates a PTY and `ForceCommand`-execs the console, which connects to `kbd` over `kba.sock` exactly as it does locally.
 
 ```bash
-cargo test
+sudo kbctl ssh add-key ~/.ssh/id_ed25519.pub     # authorise (writes /etc/kb/authorized_keys)
+sudo kbctl ssh up                                 # or part of: sudo kbctl up
+ssh -p 2222 operator@host                         # or: kbctl ssh connect [host]
 ```
 
-See also: [[Architecture]] (Layer 4 — Operator Interface), [[kb-control-plane]] (gRPC backend), [[kb-dashboard]] (the browser-based alternative surface).
+Sessions are recorded in the audit log (`RecordSSHSession`). The `operator` account needs `/bin/sh` (a `nologin` shell refuses `ForceCommand`) and group `kb` to reach `kba.sock`. If the console shows `[OFFLINE]`, check `kba.sock` group ownership ([Troubleshooting](Troubleshooting)).
+
+## Related
+
+[Operator Interfaces](Operator-Interfaces) · [Sockets and Boot Sequence](Sockets-And-Boot-Sequence) · [kbctl Reference](kbctl-Reference)

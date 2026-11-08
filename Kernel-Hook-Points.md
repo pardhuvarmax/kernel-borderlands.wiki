@@ -1,74 +1,116 @@
-<html><head></head><body><h1>Kernel Hook Points</h1>
-<p>KB's eBPF instrumentation layer (<code>kb-core/ebpf/</code>) currently implements <strong>six hook points</strong>, one per behavioral dimension (see [[Zone Model And Scoring]]). Events are emitted into a shared ring buffer for zero-copy delivery to userspace (<code>kbd_sensor</code>).</p>
-<h2>Implemented Hooks</h2>
+# Kernel Hook Points
 
-Hook | Type | Dimension | Weight | Source file
--- | -- | -- | -- | --
-Process lifecycle (fork/exec/exit) | tracepoint:sched | PROCESS | 20% | kb_process.bpf.c
-Syscall entry | tracepoint:raw_syscalls:sys_enter | SYSCALL | 25% | kb_syscall.bpf.c
-Credential commit | kprobe:commit_creds | PRIVILEGE | 20% | kb_privilege.bpf.c
-Sensitive file open | tracepoint:syscalls:sys_enter_openat (LSM planned) | FILE | 10% | kb_file.bpf.c
-Network connect/bind | tracepoint:syscalls:sys_enter_connect / sys_enter_bind | NETWORK | 10% | kb_network.bpf.c
-Memory map/protect | tracepoint:syscalls:sys_enter_mmap / sys_enter_mprotect | MEMORY | 15% | kb_memory.bpf.c
+What the sensor instruments, why, and what it deliberately does not. Source of truth: the `SEC(...)` sections in `kb-core/ebpf/kbd_sensor.bpf.c`, plus `docs/architecture/hookpoints.md` (which also holds the proposal backlog).
 
+> The hook inventory changed substantially since earlier wiki versions. Memory mapping is now a `sys_enter_mmap`/`sys_enter_mprotect` tracepoint pair (not `kprobe:mmap_region`); five **BPF-LSM** hooks enforce; `security_capable`, `process_vm_writev`, `ptrace`, TLS uprobes and an opt-in `sendmsg` byte counter exist.
 
-<p>All six are also combined into a single unified object, <code>kbd_sensor.bpf.c</code>, which is the actual production sensor — the individual per-hook binaries above remain useful for isolated testing/debugging (see [[kb-core]]).</p>
-<h3>Privilege escalation detection</h3>
-<p><code>commit_creds</code> is hooked to snapshot <code>uid</code>/<code>gid</code>/<code>euid</code>/<code>cap_effective</code> per-pid and diff against the previous snapshot on every call. An event is only emitted when credentials actually changed; <code>escalation</code> is flagged when <code>new_uid &lt; old_uid</code> or <code>new_euid == 0</code>.</p>
-<h3>Memory anomaly detection</h3>
-<p><code>kb_memory.bpf.c</code> flags:</p>
-<ul>
-<li><strong>RWX mappings</strong> (<code>PROT_READ | PROT_WRITE | PROT_EXEC</code> all set) — classic shellcode staging.</li>
-<li><strong>Anonymous + executable mappings.</strong></li>
-<li><strong>W^X violations</strong> on <code>mprotect</code> — adding <code>PROT_EXEC</code> to an existing mapping (write-then-execute is a canonical exploit pattern).</li>
-</ul>
-<h3>Sensitive file surveillance</h3>
-<p>Currently checks path prefixes for <code>/etc/shadow</code>, <code>/etc/passwd</code>, <code>/etc/sudoers</code>, <code>/root/</code>, and (standalone collector only) <code>/.ssh/</code>. See [[Event Contract]] for the exact behavior difference between the standalone collector and the unified sensor.</p>
-<h2>Proposed Additional Hooks (not yet implemented)</h2>
-<p>The following were identified as high-value gaps in <code>docs/architecture/hookpoints.md</code> and are tracked as future work, not current behavior:</p>
-<p><strong>Process &amp; Execution</strong></p>
-<ul>
-<li><code>kprobe:do_execveat_common</code> — catches <code>execveat()</code> (exec from file descriptor), a common LOLBin evasion vector</li>
-<li><code>tracepoint:sched:sched_process_ptrace</code> — ptrace attachment detection (debugger/injection)</li>
-<li><code>kprobe:kernel_clone</code> — lower-level than sched tracepoints; catches flags like <code>CLONE_NEWUSER</code></li>
-</ul>
-<p><strong>Privilege &amp; Credential</strong></p>
-<ul>
-<li><code>kprobe:security_capable</code> — fires on every capability <em>check</em>, not just changes</li>
-<li><code>kprobe:set_user</code> — UID transitions bypassing <code>commit_creds</code> in some paths</li>
-<li><code>kprobe:override_creds</code> / <code>kprobe:revert_creds</code> — abusable for temporary escalation</li>
-</ul>
-<p><strong>Memory &amp; Code Injection</strong></p>
-<ul>
-<li><code>kprobe:__do_mmap</code> — finer-grained anonymous+exec detection</li>
-<li><code>uprobe</code> on <code>libc:dlopen</code> — dynamic library injection into running processes</li>
-<li><code>kprobe:process_vm_writev</code> — direct cross-process memory write (near-exclusively used for injection)</li>
-</ul>
-<p><strong>File &amp; Filesystem</strong></p>
-<ul>
-<li><code>kprobe:vfs_write</code> on <code>/proc/*/mem</code> — writing to another process's memory via procfs</li>
-<li><code>lsm:inode_rename</code> — file rename tricks (log tampering, binary swapping)</li>
-<li><code>kprobe:security_inode_create</code> — file creation in sensitive directories (<code>/etc</code>, <code>/bin</code>, <code>/lib</code>)</li>
-<li><code>lsm:file_open</code> on <code>/etc/passwd</code>, <code>/etc/sudoers</code>, <code>/root/.ssh/</code> — targeted credential surveillance</li>
-</ul>
-<p><strong>Network</strong></p>
-<ul>
-<li><code>kprobe:tcp_connect</code> — full socket struct including dest IP/port before syscall return</li>
-<li><code>kprobe:udp_sendmsg</code> — DNS exfiltration / C2-over-UDP that <code>tracepoint:net</code> may miss</li>
-<li><code>lsm:socket_bind</code> on privileged ports — listener setup by a non-privileged process post-escalation</li>
-</ul>
-<p><strong>Kernel Integrity</strong></p>
-<ul>
-<li><code>kprobe:kallsyms_lookup_name</code> — rootkit symbol-resolution technique</li>
-<li><code>kprobe:ftrace_set_filter</code> — tampering with KB's own tracing subsystem</li>
-<li><code>kprobe:module_put</code> / <code>kprobe:try_module_get</code> — LKM reference-count monitoring</li>
-</ul>
-<p><strong>Timers &amp; Scheduling (Persistence Detection)</strong></p>
-<ul>
-<li><code>kprobe:mod_timer</code> — unusual timer registration (persistence callbacks)</li>
-<li><code>tracepoint:irq:softirq_entry</code> on unusual vectors — deferred-execution tricks</li>
-</ul>
-<blockquote>
-<p><strong>Highest-value gaps flagged in the docs:</strong> <code>process_vm_writev</code>, <code>security_capable</code>, <code>do_execveat_common</code>, and the <code>/proc/*/mem</code> write hook — these cover injection and privilege-probing patterns the current hook set leaves partially blind to.</p>
-</blockquote>
-<p>See also: [[Cross Kernel Portability]] for how new hooks should be written to remain CO-RE compatible, and [[kb-core]] for the build system.</p></body></html>
+## Implemented hooks
+
+All live in the unified object `kbd_sensor.bpf.o`.
+
+### Tracepoints
+
+| Hook | Observes | Feeds |
+|---|---|---|
+| `tp/sched/sched_process_exec` | process execution; copies the exec path | process dimension; `EXEC_FROM_TMP`, `EXEC_FROM_PROC`, `SPAWNED_SHELL` |
+| `tp/sched/sched_process_exit` | exit; triggers eviction and final counters | lifecycle, `process_exit` frame |
+| `tracepoint/raw_syscalls/sys_enter` | every syscall number (counted, not emitted per event) | windowed syscall entropy (periodic scan) |
+| `tracepoint/syscalls/sys_enter_openat` | file opens, matched against the sensitive-path list | file dimension; `SHADOW/PASSWD/SUDOERS/SSH_KEY_ACCESS` |
+| `tracepoint/syscalls/sys_enter_connect` | outbound connections | network dimension; `OUTBOUND_CONNECT`, `NONSTANDARD_PORT`, `C2_CANDIDATE_PORT`, `RAPID_CONNECT_BURST`; also the `net_flow` feed |
+| `tracepoint/syscalls/sys_enter_bind` | listeners | `BIND_LISTENER` |
+| `tracepoint/syscalls/sys_enter_mmap`, `sys_enter_mprotect` | executable and writable mappings | memory dimension; `RWX_MAPPING`, `ANON_EXEC`, `WX_TRANSITION` |
+| `tracepoint/syscalls/sys_enter_process_vm_writev` | cross-process memory writes | `PROCESS_VM_WRITE` (a Tier 1, never-dropped event) |
+| `tracepoint/syscalls/sys_enter_ptrace` | `PTRACE_ATTACH`, `SEIZE`, `POKETEXT/POKEDATA/POKEUSR`, `SETREGS/SETFPREGS` on another process only | `PTRACE_USED` (event type 11) |
+
+`ptrace` `TRACEME`, `CONT`, `SYSCALL` and `PEEK*` are intentionally ignored. The `sched:sched_process_ptrace` tracepoint named in early drafts does not exist.
+
+### Kprobes
+
+| Hook | Observes |
+|---|---|
+| `kprobe/commit_creds` | credential changes: uid/euid drops, root achieved, capability expansion |
+| `kprobe/security_capable` | capability probing (`CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`, `CAP_SYS_RAWIO`, `CAP_DAC_OVERRIDE`) by non-root users |
+| `kprobe/security_socket_sendmsg` | **opt-in** (`KB_BYTES_SENT=1`): bytes sent on IPv4/IPv6 sockets, summed per process in a BPF map (no per-event output). Covers `sendto`, `sendmsg`, `sendmmsg` and `write` on a socket; not AF_UNIX |
+
+### Uprobes: plaintext TLS (out of band)
+
+Attached dynamically after the library is located; autoload is off by default so a missing library cannot fail start-up.
+
+| Library | Function |
+|---|---|
+| OpenSSL `libssl.so` | `SSL_write` |
+| GnuTLS `libgnutls.so` | `gnutls_record_send` |
+| NSS `libnss3.so` | `PR_Write` |
+| Go `crypto/tls` | register-ABI slices read from `/proc/[pid]/exe`; opt out with `KB_TLS_GO_UPROBE=0` |
+
+Go TLS probes must convert a symbol's *virtual address* to a *file offset*; static non-PIE Go binaries differ by `0x400000`. Getting this wrong crash-looped `tailscaled` on the dev VM and was fixed in `elf_symbols.c` (commit `1efe00a`).
+
+### BPF LSM: enforcement
+
+| Hook | Role |
+|---|---|
+| `lsm/file_open` | sensitive-path reads (always flagged); `-EACCES` for contained processes at level ≥ 2; every open at level ≥ 3 |
+| `lsm/bprm_check_security` | deny exec for contained processes |
+| `lsm/socket_connect`, `lsm/socket_bind` | deny network for contained processes |
+| `lsm/file_mprotect` | deny new executable memory at level ≥ 3 |
+
+LSM directory prefix checks use a fully unrolled, bounded loop (`#pragma unroll`) to stay within verifier complexity. The sensor **probes for BPF-LSM support at start-up** and runs telemetry-only if it is missing instead of failing the whole object. See [Cross-Kernel Portability](Cross-Kernel-Portability) and "Enabling BPF LSM" below.
+
+## Event delivery and overload behaviour
+
+| Mechanism | Detail |
+|---|---|
+| Transport | `BPF_MAP_TYPE_RINGBUF` (default, kernel 5.8+); **perf-event-buffer fallback is a build-time choice** (`make KB_USE_PERFBUF=1`) because the two transports cannot coexist in one object |
+| Token-bucket rate limiter | Protects the channel from storms |
+| Priority tiers | **Tier 1, never dropped:** root gain (`commit_creds`), LSM denials, TLS plaintext uprobes, `process_vm_writev`, `execve`. **Tier 2, compressible:** repeated file opens, connects, normal mmaps. **Tier 3, filtered at source:** repetitive low-value reads |
+| Loss accounting | Per-process dropped counts are carried to `kbd` as `dropped_events`, which sets `telemetry_gap` so models and analysts treat a gap as *missing* telemetry, not quiet behaviour |
+| Selective self-filter | Only the syscall-sampling hook skips the sensor's own thread group (it makes tens of thousands of syscalls a second, about 110 sampled noise events/s). **Every other hook still reports the sensor like any process**: it never legitimately opens sensitive files, connects out or maps executable memory, so such an event is a strong hijack signal and is logged loudly as `[SENSOR][CRITICAL]`. |
+
+Design: [`docs/specifications/ebpf_rate_limiting_design_spec.md`](https://github.com/pardhuvarmax/kernel-borderlands/blob/main/docs/specifications/ebpf_rate_limiting_design_spec.md).
+
+## Sensitive paths
+
+Tracked credential paths, compiled in as a **floor**: `/etc/shadow`, `/etc/sudoers`, `/root/.ssh/`. Matching checks the exact path, then each parent directory prefix (so `/root/.ssh/` covers files beneath it), and separately `/proc/<pid>/mem`. `/etc/passwd` is deliberately *not* in the floor list (it carries no credential material on shadow-password systems and nearly every UID-resolving tool opens it), though a `PASSWD_ACCESS` flag exists.
+
+- Operators **add** paths via `sensitive_paths:` in `policy.yaml` (absolute, at most 63 bytes, not bare `/`). Additions are validated and pushed at sensor connect time; the floor can never be narrowed. The map is frozen after the start-up merge, so changes take effect on sensor (re)connect, not live.
+- Detection is always on for every process; the hard block applies only to contained ones ([Containment Model](Containment-Model)).
+
+## Enabling BPF LSM
+
+```bash
+grep CONFIG_BPF_LSM /boot/config-$(uname -r)     # expect CONFIG_BPF_LSM=y
+cat /sys/kernel/security/lsm                      # is "bpf" listed?
+```
+
+If `bpf` is missing, add it to the boot parameters, regenerate the bootloader config and reboot:
+
+```text
+# /etc/default/grub
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash lsm=landlock,lockdown,yama,apparmor,bpf"
+```
+```bash
+sudo update-grub && sudo reboot
+cat /sys/kernel/security/lsm    # "bpf" now at the end
+```
+
+Without it the sensor still runs, **telemetry-only**. Full guide: `docs/architecture/enabling-bpf-lsm.md`.
+
+## Proposal backlog (not implemented)
+
+From `docs/architecture/hookpoints.md`, kept as ideas, in rough value order:
+
+| Area | Candidates |
+|---|---|
+| Process | `do_execveat_common`, `kernel_clone` (CLONE_NEWUSER abuse) |
+| Credentials | `set_user`, `override_creds`/`revert_creds` |
+| Memory/injection | `__do_mmap`, `uprobe:dlopen`, `vfs_write` on `/proc/*/mem` |
+| Files | `lsm:inode_rename`, `security_inode_create` in `/etc`, `/bin`, `/lib` |
+| Network | `tcp_connect`, `udp_sendmsg` (DNS exfil / UDP C2), privileged-port `socket_bind` |
+| Kernel integrity | `kallsyms_lookup_name`, `ftrace_set_filter`, module ref counting |
+| Persistence | `mod_timer`, unusual softirq vectors |
+
+The doc's own priority call: `process_vm_writev` (done), `security_capable` (done), `do_execveat_common` and the `/proc/*/mem` write hook cover the injection and privilege-probing patterns the original set left partly blind.
+
+## Related
+
+[Behavior Engine](Behavior-Engine) · [Cross-Kernel Portability](Cross-Kernel-Portability) · [kb-core](kb-core) · [Wire Protocol](Wire-Protocol)

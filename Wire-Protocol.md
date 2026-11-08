@@ -1,69 +1,138 @@
-<html><head></head><body><h1>Wire Protocol — <code>kbd_sensor</code> → <code>kbd</code> daemon</h1>
-<p>Local IPC transport between the native <code>kb-core</code> runtime (<code>kbd_sensor</code> / <code>kb_bridge.c</code>) and the Go Control Plane (<code>kb-control-plane/internal/ipc</code>), over a Unix Domain Socket.</p>
-<ul>
-<li><strong>Socket path:</strong> <code>/var/run/kbd.sock</code></li>
-<li><strong>Transport:</strong> <code>AF_UNIX</code>, <code>SOCK_STREAM</code>, local host only — zero network exposure</li>
-<li><strong>Endianness:</strong> little-endian throughout</li>
-<li><strong>Current version:</strong> <code>KB_WIRE_VERSION = 3</code></li>
-</ul>
-<h2>Framing</h2>
-<pre><code>[4-byte LE uint32 length][payload of exactly that length]
-</code></pre>
-<p>The length prefix covers the payload only, <strong>not</strong> itself. Every payload begins with a 4-byte header:</p>
-<pre><code>uint16 magic   = 0x4B42   ("KB")
-uint8  version             (currently 3 — reject on mismatch)
-uint8  msg_type
-</code></pre>
-<p><code>Reader.ReadLoop()</code> (<code>internal/ipc/wire.go</code>) rejects frames with the wrong magic (silently skips — "not a KB frame") and hard-fails the connection on a version mismatch.</p>
-<h2>Message Types</h2>
-<h3><code>msg_type = 1</code> — ProcessState</h3>
-<p>Sent roughly every 20 events per PID (<code>KB_STATE_SYNC_EVERY_N</code>), and always on zone change. <strong>128 bytes total, packed, little-endian:</strong></p>
-<pre><code>uint16 magic
-uint8  version
-uint8  msg_type = 1
-uint32 pid
-uint32 ppid
-uint32 uid
-char   comm[16]
-uint64 start_time_ns
-uint64 last_updated_ns
-double dim_score[6]              // process, syscall, privilege, file, network, memory
-double composite_score
-double ema_score
-double syscall_entropy_lifetime  // advisory only — do NOT use for zone decisions
-uint32 zone                      // 0=SAFE 1=SUSPICIOUS 2=BORDERLANDS
-uint32 event_count
-</code></pre>
-<p>Size accounting: <code>4 (hdr) + 4+4+4 (pid/ppid/uid) + 16 (comm) + 8+8 (timestamps) + 6*8 (dims) + 8+8+8 (composite/ema/entropy) + 4+4 (zone/count) = 128 bytes</code>.</p>
-<blockquote>
-<p>⚠️ <strong>Note:</strong> If you're implementing a decoder, derive the expected size from the actual C struct via <code>sizeof()</code>, never by hand-counting a doc.</p>
-</blockquote>
-<h3><code>msg_type = 2</code> — ZoneTransition</h3>
-<p>Sent on every zone change. <strong>40 bytes total, packed, little-endian:</strong></p>
-<pre><code>uint16 magic
-uint8  version
-uint8  msg_type = 2
-uint32 pid
-uint64 start_time_ns   // PID-reuse guard — MUST verify before enforcing
-uint32 from_zone
-uint32 to_zone
-double score
-uint64 ts_ns
-</code></pre>
-<p>Size accounting: <code>4 (hdr) + 4 (pid) + 8 (start_time_ns) + 4+4 (from/to) + 8 (score) + 8 (ts) = 40 bytes</code>.</p>
-<p><code>start_time_ns</code> was added in wire v3 specifically as a <strong>PID-reuse guard</strong>: enforcement must call <code>store.VerifyStartTime(pid, start_time_ns)</code> before applying containment or SIGKILL. If it returns false, enforcement is skipped and the skip is logged — see [[Zone Model And Scoring]].</p>
-<h2>Dimension Index Map</h2>
+# Wire Protocol: `kbd_sensor` ↔ `kbd`
 
-Index | Name | Weight
--- | -- | --
-0 | KB_DIM_PROCESS | 0.20
-1 | KB_DIM_SYSCALL | 0.25
-2 | KB_DIM_PRIVILEGE | 0.20
-3 | KB_DIM_FILE | 0.10
-4 | KB_DIM_NETWORK | 0.10
-5 | KB_DIM_MEMORY | 0.15
+The binary protocol between the C sensor and the Go control plane. **Locked contract**: the packed structs on both sides must stay byte-identical. Canonical doc: `docs/development/core-control/wire-protocol.md` (rewritten for wire version 3). Code: `kb-core/userspace/bridge/kb_bridge.{h,c}` and `kb-control-plane/internal/ipc/{wire,types,rules,cwp,sensitive_paths}.go`.
 
+## Framing
 
-<h2>Planned Evolution</h2>
-<p>Per <code>kb-core/userspace/bridge/readme.md</code>, the hand-packed struct format is an intentional stopgap ("STOPGAP WIRE FORMAT: kb_ipc.proto doesn't exist yet"). Planned direction: real Protocol Buffers serialization, versioned schemas, event batching, backpressure, and authenticated/secured transport — without changing the calling convention in <code>kbd_sensor.c</code>.</p>
-<p>See also: [[Event Contract]] for the higher-level <code>event_type</code> contract between <code>kb-core</code> and <code>kb-control-plane</code>, and [[Zone Model And Scoring]] for how these fields feed enforcement.</p></body></html>
+```
+[ 4 bytes LE uint32 length ][ payload of exactly that many bytes ]
+
+payload starts with kb_wire_header (4 bytes):
+  uint16 magic    = 0x4B42        ("KB", little endian)
+  uint8  version  = 3             (KB_WIRE_VERSION / WireVersion)
+  uint8  msg_type
+```
+
+The length covers the payload only. All integers are little endian. All structs are `__attribute__((packed))` in C and decoded field by field in Go. `kbd` **rejects** a frame whose magic or version is wrong ("wire version mismatch").
+
+## Two sockets, two directions
+
+| Socket | Direction | Message types |
+|---|---|---|
+| `/run/kb/kbd.sock` | sensor → `kbd` (telemetry, one way) | 1, 2, 4, 9, 11 |
+| `/run/kb/kbct.sock` | `kbd` → sensor (control) and the sensor's reply | 3, 5, 6, 7, 8 down; **10 (ack) back up** |
+
+They are split so a telemetry burst can never stall or kill containment delivery. On the original single socket, a full telemetry send buffer could delay or lose an ack and a failed write used to tear the telemetry connection down. See [Sockets and Boot Sequence](Sockets-And-Boot-Sequence).
+
+> **Doc drift to be aware of.** The canonical wire doc's *Socket Paths* footer still lists msg 10 under `kbd.sock`, while its own msg 10 section (and the code) says acks go back on `kbct.sock`. Follow the code and the msg 10 section.
+
+## Message catalogue
+
+| Type | Name | Dir | Size | Notes |
+|---|---|---|---|---|
+| 1 | `ProcessState` | sensor → kbd | **128 B** | sent every 20 events per PID |
+| 2 | `ZoneTransition` | sensor → kbd | **40 B** | on every zone change; carries `start_time_ns` |
+| 3 | Rules payload | kbd → sensor | n × **220 B** `kb_wire_attack_rule` | compiled from `rules.yaml`, sent at connect |
+| 4 | `ProcessExit` | sensor → kbd | 20 B | triggers L1/L2 eviction |
+| 5 | `ContainmentCmd` | kbd → sensor | 76 B | level 0 to 4 plus a 64-byte reason |
+| 6 | Sensitive paths | kbd → sensor | 8 + 64·n | additive to the compiled-in floor, at connect |
+| 7 | CPM protected-exec registry | kbd → sensor | 8 + 64·n | **receiver only; `kbd` has no sender yet** |
+| 8 | CWP workload registry | kbd → sensor | 8 + 97·n | at connect and on `kbctl workload reload` |
+| 9 | `NetFlow` | sensor → kbd | 24 B | one per `connect()`; no byte count |
+| 10 | `ContainmentAck` | sensor → kbd | 16 B | reply to every msg 5 |
+| 11 | `ProcessCounters` | sensor → kbd | 48 B | additive in v3; ignored by older `kbd` |
+
+> **msg_type 3 is double-booked on the Go side.** `rules.go` uses it for the rules payload, and an older `MsgTypeContainmentCmd` definition in `types.go` also claims 3. The active containment command is msg 5; `6` was the first genuinely free value for new frames. A known landmine, not yet cleaned up.
+
+## Struct layouts
+
+### msg 1: `ProcessState` (128 B)
+
+```
+kb_wire_header hdr                4
+uint32 pid                        4
+uint32 ppid                       4
+uint32 uid                        4
+char   comm[16]                  16
+uint64 start_time_ns              8
+uint64 last_updated_ns            8
+double dim_score[6]              48   [process, syscall, privilege, file, network, memory]
+double composite_score            8
+double ema_score                  8
+double syscall_entropy_lifetime   8   advisory only
+uint32 zone                       4   0 SAFE, 1 SUSPICIOUS, 2 BORDERLANDS
+uint32 event_count                4
+                                128
+```
+
+### msg 2: `ZoneTransition` (40 B)
+
+```
+kb_wire_header hdr   4
+uint32 pid           4
+uint64 start_time_ns 8   PID-reuse guard (added in the v3 bump)
+uint32 from_zone     4
+uint32 to_zone       4
+double score         8
+uint64 ts_ns         8
+                    40
+```
+
+### msg 4: `ProcessExit` (20 B)  ·  msg 5: `ContainmentCmd` (76 B)
+
+```
+ProcessExit:  hdr 4 | pid 4 | exit_time_ns 8 | exit_code 4
+ContainmentCmd: hdr 4 | pid 4 | level 4 (0 None,1 Cgroup,2 Seccomp,3 Namespace,4 Terminate) | reason[64]
+```
+`reason` is printed with `%.64s` on the C side because it crossed a process boundary and may lack a NUL.
+
+### msg 9: `NetFlow` (24 B)  ·  msg 10: `ContainmentAck` (16 B)
+
+```
+NetFlow:  hdr 4 | pid 4 | daddr 4 (IPv4, network order) | dport 2 (host order) | reserved 2 | ts_ns 8
+Ack:      hdr 4 | pid 4 (echo) | level 4 (echo) | decision 4 (enum kb_ack_decision)
+```
+Decision codes 0 to 7: see [Containment Model](Containment-Model#the-pipeline). The ack is matched to a waiting TERMINATE on `(pid, level)`; there is no sequence number.
+
+### msg 11: `ProcessCounters` (48 B, `_Static_assert`ed in C)
+
+```
+hdr 4 | pid 4 | start_time_ns 8 | window_end_ns 8
+sensitive_file_count 4 | cred_change_count 4 | bytes_sent_kib 4 | dropped_events 4
+seq_signature 4 | flags 4
+```
+- Sent from userspace **at most once per second per PID, only when a counter changed**, and flushed at exit.
+- `seq_signature` bits (latched): bit 0 credential access then connect, bit 1 shell then connect, bit 2 connect then RWX/anon-exec/cross-process write.
+- `flags` bit 0 = `bytes_sent_kib` is **measured** (the sensor ran `KB_BYTES_SENT=1`). Otherwise `0` means *no data*, not *sent nothing*.
+- `kbd` joins the latest counters into the next `process_state` event and derives `telemetry_gap` from `dropped_events` ([Feature Schema](Feature-Schema)).
+
+### Variable frames (6, 7, 8)
+
+```
+msg 6/7:  hdr | uint32 count | char path[64] × count        (NUL-padded, zero-filled)
+msg 8:    hdr | uint32 count | entry × count,   entry = path[64] + uint8 identity_tier (0 path, 1 hash) + uint8 expected_sha256[32]   = 97 B
+```
+
+## Connect-time handshake (order matters)
+
+On every new sensor connection, `ipc.Listener` runs `pushConnectTimeFrames` over `kbct.sock`:
+
+1. **Rules** (msg 3) first.
+2. **Sensitive paths** (msg 6) second.
+3. CWP workloads (msg 8) as configured.
+
+The sensor's handshake reads rules first and only the second read has a stash-based fallback for "the wrong frame arrived here", so sending rules second would corrupt later framing. Connect-time reads use a 2 s `SO_RCVTIMEO` so a push that never arrives fails fast into the compiled-in defaults instead of hanging start-up. The sensor reconnects automatically on the next event and ignores `SIGPIPE`.
+
+## Versioning and compatibility
+
+| Change | Rule |
+|---|---|
+| Add a new `msg_type` | **Additive.** `KB_WIRE_VERSION` stays 3; older receivers ignore unknown types (this is how msgs 10 and 11 were added) |
+| Change a struct layout or field meaning | Bump `KB_WIRE_VERSION` on **both** sides, update the layout comment with the real `sizeof()`, update `wire_test.go`, add a round-trip test |
+| Expected size per `(msg_type, version)` | Assert it and log loudly on mismatch |
+
+**History worth remembering.** `ProcessState` was once documented and implemented as 130 bytes when the verified size is 128. Always derive sizes from `sizeof()` on the C struct, never by hand-counting from prose.
+
+## Related
+
+[Event Contract](Event-Contract) · [Feature Schema](Feature-Schema) · [Contributing](Contributing#wire-and-contract-changes) · [Sockets and Boot Sequence](Sockets-And-Boot-Sequence) · [kb-core](kb-core) · [kb-control-plane](kb-control-plane)

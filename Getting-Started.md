@@ -1,75 +1,93 @@
-<html><head></head><body><h1>Getting Started</h1>
-<p>This page merges <code>docs/getting-started/installation.md</code> and <code>requirements.md</code>. Start here if you're setting up a new development machine; refer to the requirements section to confirm your environment meets the minimums before building.</p>
-<h2>Supported Platforms</h2>
-<ul>
-<li>Ubuntu 22.04+ (⭐ primary development platform: 24.04 LTS)</li>
-<li>Arch Linux</li>
-<li>Other modern Linux distributions (may require package adjustments)</li>
-</ul>
-<p>Windows and macOS are <strong>not supported</strong> for kernel development — they may be used for frontend or documentation work only.</p>
-<h2>Required Software</h2>
+# Getting Started (development)
 
-Component | Version
--- | --
-Git | Latest
-Python | 3.11+
-Go | 1.23+
-Node.js | 20+
-Rust | Stable
-Clang/LLVM | 18+
-Make | Latest
+Set up a machine to build, test and modify KB. To just *use* KB, see [Quick Start](Quick-Start). Canonical: `docs/getting-started/installation.md`, `requirements.md`, `docs/development/developer-commands.md`.
 
+## Platforms
 
-<h2>Full Software Stack Reference</h2>
-&lt;details&gt;
-&lt;summary&gt;Click to expand the complete technical requirements list&lt;/summary&gt;
-<p><strong>eBPF / Kernel (C)</strong></p>
-<pre><code>Kernel 5.8+ with BTF support
-libbpf (latest stable)
-bpftool
-clang/LLVM 12+
-linux-headers matching kernel version
-CO-RE, BTF
-</code></pre>
-<p><strong>Control Plane (Go)</strong></p>
-<pre><code>Go 1.21+
-gRPC + protobuf
-SQLite (process state store, L2)
-Cobra CLI framework
-YAML parser (policy engine)
-SHA-256 (audit chain hashing)
-</code></pre>
-<p><strong>Containment Primitives</strong></p>
-<pre><code>Linux Namespaces (mnt, net, user)
-Seccomp (libseccomp)
-Cgroup v2
-prctl(), setns(), SIGKILL
-</code></pre>
-<p><strong>AADS (Python)</strong></p>
-<pre><code>Python 3.11+, asyncio
-gRPC + protobuf, Pydantic, FastAPI
-Ray RLlib 2.x, stable-baselines3, Gymnasium, PyTorch 2.x
-ZeroMQ (agent-to-agent, brokerless mesh), gRPC-over-UDS (Control Plane ↔ AADS)
-Hugging Face Transformers 4.x, PEFT (LoRA/QLoRA), bitsandbytes, TRL, Accelerate
-</code></pre>
-<p><strong>Messaging &amp; Infra</strong> <em>(no external broker — ZeroMQ mesh + gRPC-over-UDS by design; see [[Architecture]])</em></p>
-<pre><code>ZeroMQ (brokerless agent mesh)
-Redis (shared state / pheromone trails)
-SQLite 3.x
-Docker + Docker Compose (local dev, non-messaging services only)
-</code></pre>
-<p><strong>Dashboard (React + TS)</strong></p>
-<pre><code>Node.js 20+, React 18+, TypeScript 5+, Vite
-Tailwind CSS, shadcn/ui, Recharts, D3.js, Lucide React
-WebSockets, React Query, Zustand
-</code></pre>
-<p><strong>Security &amp; Governance</strong></p>
-<pre><code>Custom RBAC, JWT auth, TLS 1.3
-SHA-256 chained, append-only audit logs
-</code></pre>
-<p><strong>DevOps</strong></p>
-<pre><code>Git, Docker + Docker Compose
-Go testing + testify, pytest, Jest + RTL
-</code></pre>
-&lt;/details&gt;
-<p>See also: [[Architecture]], [[kb-core]], [[kb-control-plane]], [[kb-aads]].</p></body></html>
+| Platform | Status |
+|---|---|
+| Ubuntu 24.04 LTS | primary development and test platform |
+| Ubuntu 22.04 LTS | fully supported |
+| Arch Linux | fully supported (packaged) |
+| Other modern Linux | possible; may need package adjustments |
+| Windows, macOS | **not supported** for kernel work; fine for frontend or docs only |
+
+Development host: 16 GB RAM minimum (32 GB for the whole stack), 50 to 100 GB free, kernel 5.8+ with BTF. For attack-lab work use an **isolated VM** with snapshots. A GPU is only needed for model training, not to run KB.
+
+## Toolchain
+
+| Tool | Version |
+|---|---|
+| Git, Make | current |
+| Clang/LLVM | 18+ |
+| Go | **1.25+** (`go.mod`; toolchain auto-download works) |
+| Rust | stable |
+| Node.js | 20+ |
+| Python | 3.11+ |
+| libbpf, bpftool, libelf, zlib | vendored/built by the installer, plus kernel headers |
+
+> **Do not** let a Nix profile's `clang`/`go`/`cargo` shadow the system toolchains; the BPF build then cannot see `/usr/include/bpf`. Build with `PATH=/usr/local/bin:/usr/bin`.
+
+## Setup
+
+```bash
+git clone https://github.com/pardhuvarmax/kernel-borderlands
+cd kernel-borderlands
+chmod +x scripts/setup/install.sh && ./scripts/setup/install.sh
+```
+
+The installer installs system packages, creates the Python venv and dependencies, **clones and builds libbpf** (the repository intentionally does not include it), fetches Go modules, installs Node packages and prepares Rust. Re-run it to fix a missing libbpf.
+
+## Build everything
+
+```bash
+make build            # sensor, kbd, kb-checker, kbctl, kb-mcp, dashboard + kbopd
+make install          # to /usr/local/bin (sudo)
+```
+
+Or per subsystem:
+
+| Subsystem | Build / test |
+|---|---|
+| kb-core | `cd kb-core && make` · `./tests/test_behavior` · `sudo ./build/kbd_sensor` |
+| kb-control-plane | `cd kb-control-plane && go build -o bin/kbd cmd/kbd/main.go` · `go test -v -count=1 ./...` |
+| kb-checker | `cd kb-checker && cargo build --release` · `cargo test` |
+| kb-aads | `cd kb-aads && python -m venv venv && . venv/bin/activate && pip install -r requirements.txt` · `pytest` |
+| kb-tui | `cd kb-op/kb-tui && cargo build --release` |
+| kb-dashboard | `cd kb-op/kb-dashboard && npm install && npm run dev` |
+| kb-mcp | `cd kb-op/kb-mcp && go build -o kb-mcp main.go` |
+| kbctl | `cd kb-op/kbctl && go build -o kbctl .` |
+
+## Run a dev stack by hand
+
+```bash
+# 1. control plane (creates the sockets; needs /run/kb writable)
+cd kb-control-plane && go run cmd/kbd/main.go
+# 2. sensor (root), in another terminal
+cd kb-core && sudo ./build/kbd_sensor
+# 3. optional
+cd kb-aads && python main.py
+cd kb-op/kb-dashboard && npm run dev
+```
+
+Start `kbd` **first**: the sensor connects to its sockets as a client. A full local walkthrough is `docs/development/full-pipeline-run-guide.md`. To install the dev stack as services: `./packaging/install.sh`.
+
+## Tests at a glance
+
+| What | Command |
+|---|---|
+| Behaviour engine | `kb-core/tests/test_behavior` |
+| Control plane (in-memory SQLite) | `go test -v -count=1 ./...` |
+| Attack-lab tooling | `python -m pytest scripts/attack-lab/tests` (no root, no gRPC) |
+| AADS | `pytest` (Ray tests need a Ray-capable interpreter) |
+| Real-host acceptance | `packaging/vm-test/kbinstaller.sh` (34 checks, needs sudo and a TTY) |
+
+## Local environment gotchas
+
+- Ray has no wheels for the newest Python; use a supported interpreter in a dedicated venv.
+- Never pass `sudo` passwords to test scripts; use `sudo -n` and timeouts.
+- Run kernel-touching tests on a VM. A bad LSM change can lock out `sudo`/PAM ([Release History](Release-History#lessons-the-sudopam-lockout-2026-07-17)).
+
+## Next
+
+[Contributing](Contributing) · [Architecture](Architecture) · [Scripts and Tooling](Scripts-And-Tooling)

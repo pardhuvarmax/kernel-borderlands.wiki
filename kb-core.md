@@ -1,43 +1,70 @@
-<html><head></head><body><h1>kb-core — eBPF Instrumentation Layer</h1>
-<p><strong>Language:</strong> C (eBPF) · <strong>Primary Maintainer:</strong> Pardhu Varma — Systems &amp; Security · <strong>Collaborator:</strong> Karthik — Systems Integration &amp; Subsystem Testing</p>
-<p>The kernel-level observability layer for Kernel Borderlands. Implements all 6 hook points via eBPF CO-RE programs (see [[Kernel Hook Points]] and [[Cross Kernel Portability]]).</p>
-<h2>Structure</h2>
-<pre><code>kb-core/
-├── ebpf/                    Kernel-side eBPF C programs
-│   ├── kb_process.bpf.c
-│   ├── kb_syscall.bpf.c
-│   ├── kb_privilege.bpf.c
-│   ├── kb_file.bpf.c
-│   ├── kb_network.bpf.c
-│   ├── kb_memory.bpf.c
-│   └── kbd_sensor.bpf.c     Unified object — all 6 hooks, one ring buffer
+# kb-core: the eBPF sensor
+
+**Language:** C (eBPF CO-RE + userspace) · **Lead:** Pardhu Varma · **Collaborator:** Karthik (systems integration, testing). The Ring 0 observation and enforcement layer. README: `kb-core/README.md`.
+
+## What it is
+
+One BPF object (`kbd_sensor.bpf.c`) plus one userspace daemon (`kbd_sensor`) that loads it, runs the behaviour engine and talks to `kbd`. Hooks and enforcement: [Kernel Hook Points](Kernel-Hook-Points). Rules and states: [Behavior Engine](Behavior-Engine). Wire: [Wire Protocol](Wire-Protocol).
+
+## Layout
+
+```
+kb-core/
+├── ebpf/kbd_sensor.bpf.c          all hooks, maps, rate limiter, self-filter
 ├── userspace/
-│   ├── collectors/          Per-hook userspace loaders (standalone testing)
-│   ├── sensor/               kbd_sensor.c — unified sensor entry point
-│   ├── behavior/             kb_scoring.c — the Behavior Engine
-│   └── bridge/               kb_bridge.c — IPC to the Go Control Plane
-├── include/                 vmlinux.h, kb_scoring.h, shared headers
-├── scripts/                 build.sh, clean.sh, test.sh, attach.sh
-└── tests/                   Unit, integration, and simulation tests
-</code></pre>
-<h2>eBPF Programs (<code>ebpf/</code>)</h2>
-<p>Rules for all programs in this directory:</p>
-<ul>
-<li>Must be CO-RE compatible (BTF required)</li>
-<li>Use <code>BPF_MAP_TYPE_RINGBUF</code> for event emission</li>
-<li>Minimal work in kernel — emit and return</li>
-<li>No loops unless bounded</li>
-</ul>
+│   ├── sensor/kbd_sensor.c        loader, event loop, containment handler, CPM/CWP gates, ELF symbol parsing
+│   ├── behavior/                  kb_evidence.c, kb_rules.c, kb_behavior.c, kb_scoring.c
+│   └── bridge/kb_bridge.{h,c}     UDS client, packed wire structs
+├── include/                       kb_scoring.h, kb_behavior.h, kb_evidence.h, kb_rules.h, vmlinux.h
+├── tests/                         test_behavior.c, test_all_hooks.sh, CPM/CWP live tests
+└── Makefile
+```
 
-Program | Hook | Dimension | Weight
--- | -- | -- | --
-kb_process.bpf.c | tracepoint:sched (exec/exit) | Process | 20%
-kb_syscall.bpf.c | tracepoint:raw_syscalls:sys_enter | Syscall | 25%
-kb_privilege.bpf.c | kprobe:commit_creds | Privilege | 20%
-kb_file.bpf.c | tracepoint:syscalls:sys_enter_openat | File | 10%
-kb_network.bpf.c | sys_enter_connect / sys_enter_bind | Network | 10%
-kb_memory.bpf.c | sys_enter_mmap / sys_enter_mprotect | Memory | 15%
-kbd_sensor.bpf.c | All of the above, unified | — | —
+## Responsibilities
 
+| Area | Detail |
+|---|---|
+| Telemetry | tracepoints, kprobes, TLS uprobes, ring buffer (perf fallback), token-bucket limiter, loss accounting |
+| Behaviour | 64-bit evidence mask, 19 rules, 7-state machine, advisory EMA score |
+| Enforcement | five BPF-LSM hooks driven by `contained_pids_map`; sole writer of that map |
+| Gates | CPM and CWP, then `containment_ack` back to `kbd` |
+| Registries | sensitive-path map (frozen after the start-up merge), protected PIDs/executables, protected workloads |
+| TLS inspection | OpenSSL, GnuTLS, NSS and Go plaintext, out of band |
+| In-context hijack protection | `/proc/*/mem` access flagging, `process_vm_writev`, `ptrace`, `security_capable` probing |
+| Counters | per-process sensitive-file/credential/drops/sequence/bytes counters (msg 11) |
 
-<p>See also: [[Zone Model And Scoring]], [[Wire Protocol]], [[Event Contract]], [[Kernel Hook Points]], [[Cross Kernel Portability]].</p></body></html>
+## Build and run
+
+```bash
+cd kb-core
+make clean && make                     # builds BPF object, skeleton and userspace
+sudo ./build/kbd_sensor                # root required
+make KB_USE_PERFBUF=1 kbd_sensor       # perf-buffer build for kernels < 5.8
+./tests/test_behavior                  # unit tests
+./tests/test_all_hooks.sh              # live hook triggers; never pass sudo passwords to it
+```
+
+Prerequisites: clang/LLVM 18+, `bpftool`, libelf, zlib, libbpf (vendored/built by the installer), BTF at `/sys/kernel/btf/vmlinux`, BPF-LSM in the boot LSM list for enforcement. Build from a clean `PATH` (system toolchains): a Nix profile's `clang` cannot see `/usr/include/bpf`.
+
+## Operational notes
+
+- The sensor is a **separate process**; under systemd it is `kb-sensor.service` (`Requires=kbd.service`). It runs hardened (`-fstack-protector`, PIE, RELRO, `-z now`).
+- Environment toggles: `KB_BYTES_SENT`, `KB_SENSOR_EXIT_STATE`, `KB_TLS_GO_UPROBE`, `KB_SENSOR_VERBOSE` ([Configuration Reference](Configuration-Reference)).
+- It prints a **30 s summary** (drops, skipped self-syscalls, exit-state counts) and logs `[SENSOR][CRITICAL]` if the sensor itself does something it should never do.
+- Overhead measured with every program loaded: see [Evaluation Results](Evaluation-Results).
+
+## Invariants for contributors
+
+- Verifier-safe code only: bounded/unrolled loops, bounds-checked map access.
+- CO-RE reads only; no hard-coded offsets.
+- Shared structs `__attribute__((packed))` and byte-identical to Go; static-assert sizes.
+- Do not set `s->zone` outside the behaviour engine's state mapping; never classify zones in `kb_scoring.c`.
+- Test LSM changes by containing a disposable process, never by probing real `/etc/sudoers` ([lesson](Release-History#lessons-the-sudopam-lockout-2026-07-17)).
+
+## Known gaps
+
+`kbd` has no sender for CPM protected-exec pushes (msg 7). `SECCOMP_BYPASS_ATTEMPT` and `UNUSUAL_SYSCALL_SEQ` flags are defined but not described as wired. Hook backlog: [Kernel Hook Points](Kernel-Hook-Points#proposal-backlog-not-implemented).
+
+## Related
+
+[Architecture](Architecture) · [CPM and CWP](CPM-And-CWP) · [Cross-Kernel Portability](Cross-Kernel-Portability) · `docs/reports/kb-core/`

@@ -1,42 +1,39 @@
-# kb-dashboard — Web Dashboard
+# kb-dashboard: web console
 
-**Language:** React + TypeScript · **Primary Maintainer:** Rupa — Design & Frontend · **Collaborator:** Tejaswini — Frontend & Backend
+**Stack:** React 19, TypeScript, Vite, Recharts · `kb-op/kb-dashboard/`. Talks to `kbd` over REST and **Server-Sent Events** (`/api/events`), **not WebSockets**, and there is **no D3 force graph** (neither is a dependency of this package; older docs said otherwise).
 
-The primary human-in-the-loop operator interface for live defense operations.
+## Views
 
-## Stack
+The sidebar groups (from `src/App.tsx`):
 
-- React 18 + TypeScript 5, built with Vite
-- Real-time zone distribution and per-process behavioral score views
-- Swarm topology as a live **D3.js force graph** (nodes shifting, edges tightening as agent state changes)
-- All data delivered over a persistent **WebSocket** connection — no polling, no stale state
-- Recharts for charts/graphs
+| Group | Views |
+|---|---|
+| Core Monitoring | Processes, Zone Topology, Alerts, Telemetry |
+| Platform Management | Services, Containment, Consensus Log, Rogue Management |
+| System | Console, Settings |
 
-## Capabilities
+Content includes process tables with zone and score, threat-level distribution charts, a live alert feed, agent/swarm status, metrics, policy view and logs, and **isolate / kill / restore** actions.
 
-- Zone distribution heat view
-- Per-process score stream
-- D3 force-graph swarm topology visualization
-- Soft-kill / hard-kill operator actions
+## How it is served
 
-## Run
+| Mode | Where | Notes |
+|---|---|---|
+| Packaged | `kbopd.service` on `127.0.0.1:8082` | the unified `kbopd`/`kb-tui` binary embeds the built dashboard; `kbctl dashboard open` |
+| Development | Vite on `:5173` | `npm run dev`; `kbd` allows this CORS origin by default |
+
+Mutating buttons call `/api/isolate`, `/api/kill`, `/api/restore` and need the API token. The packages generate it into `/etc/kb/api.env`; `kbctl dashboard open` passes it to the browser as a URL fragment (never sent to a server). Without a token those routes return 503 by design ([API Reference](API-Reference#authentication-and-cors)).
+
+## Build
 
 ```bash
 cd kb-op/kb-dashboard
 npm install
-npm run dev
+npm run dev          # development
+npm run build        # production assets
 ```
 
-## Data Flow
+Node 20+.
 
-```
-kb-control-plane (gRPC: StreamEvents / StreamAlerts)
-        │
-        ▼
-   WebSocket bridge
-        │
-        ▼
-   kb-dashboard (React)
-```
+## Related
 
-See also: [[Architecture]] (Layer 4 — Operator Interface), [[kb-control-plane]] (the gRPC streams the dashboard consumes), [[kb-tui]] (the terminal-based alternative surface).
+[Operator Interfaces](Operator-Interfaces) · [API Reference](API-Reference)
